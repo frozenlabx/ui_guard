@@ -2,15 +2,34 @@ import 'package:flutter/foundation.dart';
 
 /// Represents different device categories and target platforms.
 enum DeviceType {
+  /// Phone-sized screen (narrower than the mobile breakpoint).
   mobile,
+
+  /// Tablet-sized screen.
   tablet,
+
+  /// Desktop-sized screen.
   desktop,
+
+  /// Running on Flutter Web.
   web,
+
+  /// Android platform.
   android,
+
+  /// iOS platform.
   ios,
+
+  /// macOS platform.
   macos,
+
+  /// Windows platform.
   windows,
+
+  /// Linux platform.
   linux,
+
+  /// Fuchsia platform.
   fuchsia;
 
   /// Returns `true` if this is [DeviceType.mobile].
@@ -123,6 +142,7 @@ class DeviceBreakpoints {
   /// Maximum width for tablet devices (exclusive). Default is `1024.0`.
   final double tabletBreakpoint;
 
+  /// Creates breakpoints; [mobileBreakpoint] must be below [tabletBreakpoint].
   const DeviceBreakpoints({
     this.mobileBreakpoint = 600.0,
     this.tabletBreakpoint = 1024.0,

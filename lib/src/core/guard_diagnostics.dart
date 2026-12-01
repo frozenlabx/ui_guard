@@ -4,8 +4,11 @@ import 'access_decision.dart';
 
 /// Debug helper for access-control logs.
 class GuardDiagnostics {
+  /// Whether decisions are logged with `debugPrint`. Never logs in release
+  /// builds.
   static bool enabled = false;
 
+  /// Logs [decision] made by [source] when [enabled].
   static void logDecision(String source, AccessDecision decision) {
     if (!enabled || kReleaseMode) return;
 
@@ -14,7 +17,8 @@ class GuardDiagnostics {
       details.add('missingRoles=${decision.missingRoles.join(',')}');
     }
     if (decision.missingPermissions.isNotEmpty) {
-      details.add('missingPermissions=${decision.missingPermissions.join(',')}');
+      details
+          .add('missingPermissions=${decision.missingPermissions.join(',')}');
     }
     if (decision.failedCondition) {
       details.add('failedCondition=true');

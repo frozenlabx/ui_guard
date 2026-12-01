@@ -1,16 +1,31 @@
+/// Result of validating a cron expression with [ScheduleParser.validate].
 class CronParseResult {
+  /// Whether the expression is valid.
   final bool isValid;
+
+  /// Why the expression is invalid, or null when it is valid.
   final String? error;
 
+  /// A successful validation result.
   const CronParseResult.valid()
       : isValid = true,
         error = null;
 
+  /// A failed validation result with an [error] message.
   const CronParseResult.invalid(this.error) : isValid = false;
 }
 
 /// Parses and evaluates cron expressions with support for
 /// wildcards, lists, ranges, and steps (e.g. */5, 1-10/2).
+///
+/// Fields are `minute hour day-of-month month day-of-week`. Day-of-week
+/// accepts `0`–`7` (both `0` and `7` mean Sunday) and `SUN`–`SAT`. Months
+/// accept `JAN`–`DEC`. Macros such as `@daily` and `@hourly` are supported.
+///
+/// **Day-of-month vs. day-of-week:** by default both fields must match
+/// (AND). Standard Unix cron matches when *either* matches if both are
+/// restricted (OR). Pass `standardSemantics: true` to [matches] for the
+/// standard behavior.
 class ScheduleParser {
   static const Map<String, String> _macros = {
     '@yearly': '0 0 1 1 *',
@@ -47,6 +62,7 @@ class ScheduleParser {
     'sat': 6,
   };
 
+  /// Trims [cron] and expands macros such as `@daily`.
   static String normalize(String cron) {
     final trimmed = cron.trim();
     if (_macros.containsKey(trimmed.toLowerCase())) {
@@ -55,6 +71,7 @@ class ScheduleParser {
     return trimmed;
   }
 
+  /// Validates [cron] and explains the first problem found.
   static CronParseResult validate(String cron) {
     final normalized = normalize(cron);
     final parts = normalized.split(RegExp(r'\s+'));
@@ -77,7 +94,16 @@ class ScheduleParser {
     return const CronParseResult.valid();
   }
 
-  static bool matches(String cron, DateTime now) {
+  /// Returns true if [now] matches the [cron] expression.
+  ///
+  /// Invalid expressions never match. When [standardSemantics] is true and
+  /// both day-of-month and day-of-week are restricted (neither starts with
+  /// `*`), a day matches if **either** field matches, as in Unix cron.
+  static bool matches(
+    String cron,
+    DateTime now, {
+    bool standardSemantics = false,
+  }) {
     final normalized = normalize(cron);
     final validation = validate(normalized);
     if (!validation.isValid) return false;
@@ -85,11 +111,23 @@ class ScheduleParser {
     final parts = normalized.split(RegExp(r'\s+'));
     final weekday = now.weekday % 7;
 
-    return _matchPart(parts[0], now.minute, 0, 59) &&
+    final timeMatches = _matchPart(parts[0], now.minute, 0, 59) &&
         _matchPart(parts[1], now.hour, 0, 23) &&
-        _matchPart(parts[2], now.day, 1, 31) &&
-        _matchPart(parts[3], now.month, 1, 12, aliases: _months) &&
-        _matchPart(parts[4], weekday, 0, 7, aliases: _weekdays);
+        _matchPart(parts[3], now.month, 1, 12, aliases: _months);
+    if (!timeMatches) return false;
+
+    final dayOfMonthMatches = _matchPart(parts[2], now.day, 1, 31);
+    // Sunday is both 0 and 7 in cron, so also try 7 on Sundays.
+    final dayOfWeekMatches =
+        _matchPart(parts[4], weekday, 0, 7, aliases: _weekdays) ||
+            (weekday == 0 && _matchPart(parts[4], 7, 0, 7, aliases: _weekdays));
+
+    if (standardSemantics &&
+        !parts[2].startsWith('*') &&
+        !parts[4].startsWith('*')) {
+      return dayOfMonthMatches || dayOfWeekMatches;
+    }
+    return dayOfMonthMatches && dayOfWeekMatches;
   }
 
   static CronParseResult _validatePart(
@@ -120,7 +158,11 @@ class ScheduleParser {
         }
         final start = _parseValue(range[0], aliases);
         final end = _parseValue(range[1], aliases);
-        if (start == null || end == null || start < min || end > max || start > end) {
+        if (start == null ||
+            end == null ||
+            start < min ||
+            end > max ||
+            start > end) {
           return CronParseResult.invalid('Range out of bounds in "$rawPart"');
         }
       } else {

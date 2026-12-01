@@ -2,9 +2,13 @@ import 'package:flutter/widgets.dart';
 
 /// Lightweight builder that rebuilds when [listenable] notifies.
 class GuardListenableBuilder extends StatelessWidget {
+  /// The listenable that triggers rebuilds.
   final Listenable listenable;
+
+  /// Builds the child.
   final WidgetBuilder builder;
 
+  /// Creates the builder.
   const GuardListenableBuilder({
     super.key,
     required this.listenable,

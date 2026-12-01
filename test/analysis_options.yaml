@@ -1,0 +1,12 @@
+include: ../analysis_options.yaml
+
+analyzer:
+  errors:
+    # Newer Flutter versions deprecate package:flutter/material.dart in favor
+    # of package:material_ui. Tests keep the old import so they still run on
+    # the minimum supported Flutter version (3.10).
+    deprecated_member_use: ignore
+
+linter:
+  rules:
+    public_member_api_docs: false

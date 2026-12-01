@@ -19,9 +19,13 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Check formatting
+        run: dart format --output=none --set-exit-if-changed lib
+
       - name: Analyze code quality
         run: flutter analyze
 
+      # Tests tagged `unstable` depend on the real wall clock.
       - name: Run unit & widget tests
         run: flutter test --exclude-tags unstable
 
@@ -30,3 +34,50 @@ jobs:
           cd example
           flutter pub get
           flutter analyze
+
+      - name: Publish dry run
+        run: flutter pub publish --dry-run
+
+  # Fails the build if the public API has a breaking change compared with the
+  # latest version on pub.dev, so upgrades never break existing users.
+  api-compatibility:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Install dart_apitool
+        run: dart pub global activate dart_apitool
+
+      - name: Compare public API with pub.dev release
+        run: |
+          flutter pub get
+          dart-apitool diff --old pub://ui_guard --new . --version-check-mode=onlyBreakingChanges
+
+  # Proves the declared SDK floor (Flutter >=3.10.0) still works.
+  minimum-flutter:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.10.0
+          channel: stable
+
+      # flutter_lints ^6 needs a newer Dart than Flutter 3.10 ships; lints are
+      # a dev-only concern, so drop them for this job.
+      - name: Drop dev-only lints
+        run: |
+          sed -i '/flutter_lints/d' pubspec.yaml analysis_options.yaml
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run unit & widget tests
+        run: flutter test --exclude-tags unstable
