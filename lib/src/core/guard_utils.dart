@@ -8,43 +8,64 @@ import 'guard.dart';
 import 'guard_config.dart';
 import 'guard_diagnostics.dart';
 import 'role_guard.dart';
+import 'role_match.dart';
 import 'schedule_parser.dart';
 
 /// A utility class for evaluating complex access control logic
 /// using roles, permissions, and custom conditions.
 class GuardUtils {
+  /// Returns true if [guard] satisfies the required roles, permissions,
+  /// and [condition]. See [evaluateDetailed] for the reasons behind a denial.
   static bool evaluate({
     required Guard guard,
     List<String> requiredRoles = const [],
     List<String> requiredPermissions = const [],
     bool Function()? condition,
+    RoleMatch roleMatch = RoleMatch.all,
   }) {
     return evaluateDetailed(
       guard: guard,
       requiredRoles: requiredRoles,
       requiredPermissions: requiredPermissions,
       condition: condition,
+      roleMatch: roleMatch,
     ).allowed;
   }
 
   /// Detailed evaluation with denial reasons.
+  ///
+  /// Roles are matched according to [roleMatch] (all of them by default).
+  /// Permissions must all be present. An empty requirement list always
+  /// passes.
   static AccessDecision evaluateDetailed({
     required Guard guard,
     List<String> requiredRoles = const [],
     List<String> requiredPermissions = const [],
     bool Function()? condition,
     String? policyName,
+    RoleMatch roleMatch = RoleMatch.all,
+    String? source,
   }) {
-    if (GuardConfig.developerOverrideEnabled) {
-      return AccessDecision.allow();
+    if (GuardConfig.isOverrideActive) {
+      return AccessDecision.allow(source: source);
     }
 
-    final missingRoles = requiredRoles
-        .where((role) => !guard.currentRoles.contains(role))
+    final matcher = GuardConfig.matcher;
+    final grantedRoles = guard.currentRoles.toSet();
+    final grantedPermissions = guard.currentPermissions.toSet();
+
+    var missingRoles = requiredRoles
+        .where((role) => !matcher.matchesRole(grantedRoles, role))
         .toList(growable: false);
+    if (roleMatch == RoleMatch.any &&
+        missingRoles.length < requiredRoles.length) {
+      // At least one required role is present.
+      missingRoles = const <String>[];
+    }
 
     final missingPermissions = requiredPermissions
-        .where((permission) => !guard.currentPermissions.contains(permission))
+        .where((permission) =>
+            !matcher.matchesPermission(grantedPermissions, permission))
         .toList(growable: false);
 
     final failedCondition = condition != null && !condition();
@@ -52,49 +73,65 @@ class GuardUtils {
         missingRoles.isEmpty && missingPermissions.isEmpty && !failedCondition;
 
     final decision = allowed
-        ? AccessDecision.allow()
+        ? AccessDecision.allow(source: source)
         : AccessDecision.deny(
             missingRoles: missingRoles,
             missingPermissions: missingPermissions,
             failedCondition: failedCondition,
             reasonCode: policyName,
+            source: source,
           );
 
-    GuardDiagnostics.logDecision(policyName ?? 'GuardUtils.evaluateDetailed', decision);
+    GuardDiagnostics.logDecision(
+        policyName ?? source ?? 'GuardUtils.evaluateDetailed', decision);
     return decision;
   }
 
   /// Asynchronously evaluates access using a [roleFuture].
+  ///
+  /// Pass [permissionFuture] when [requiredPermissions] is not empty;
+  /// without it the user is treated as having no permissions.
   static Future<bool> evaluateAsync({
     required Future<List<String>> roleFuture,
     List<String> requiredRoles = const [],
     List<String> requiredPermissions = const [],
     bool Function()? condition,
+    Future<List<String>>? permissionFuture,
   }) async {
     final decision = await evaluateDetailedAsync(
       roleFuture: roleFuture,
       requiredRoles: requiredRoles,
       requiredPermissions: requiredPermissions,
       condition: condition,
+      permissionFuture: permissionFuture,
     );
     return decision.allowed;
   }
 
   /// Asynchronously evaluates detailed access using a [roleFuture].
+  ///
+  /// Pass [permissionFuture] when [requiredPermissions] is not empty;
+  /// without it the user is treated as having no permissions. If either
+  /// future fails, access is denied with `failedCondition: true`.
   static Future<AccessDecision> evaluateDetailedAsync({
     required Future<List<String>> roleFuture,
     List<String> requiredRoles = const [],
     List<String> requiredPermissions = const [],
     bool Function()? condition,
     String? policyName,
+    Future<List<String>>? permissionFuture,
   }) async {
-    if (GuardConfig.developerOverrideEnabled) {
+    if (GuardConfig.isOverrideActive) {
       return AccessDecision.allow();
     }
 
     try {
       final roles = await roleFuture;
-      final guard = Guard()..setUserRoles(roles);
+      final permissions =
+          permissionFuture == null ? const <String>[] : await permissionFuture;
+      final guard = Guard()
+        ..setUserRoles(roles)
+        ..setUserPermissions(permissions);
       return evaluateDetailed(
         guard: guard,
         requiredRoles: requiredRoles,
@@ -115,59 +152,76 @@ class GuardUtils {
     }
   }
 
-  static bool evaluatePolicy({required Guard guard, required AccessPolicy policy}) {
-    return evaluateDetailed(
-      guard: guard,
-      requiredRoles: policy.requiredRoles,
-      requiredPermissions: policy.requiredPermissions,
-      condition: policy.condition == null ? null : () => policy.condition!(guard),
-      policyName: policy.name,
-    ).allowed;
+  /// Returns true if [guard] satisfies [policy].
+  static bool evaluatePolicy(
+      {required Guard guard, required AccessPolicy policy}) {
+    return evaluatePolicyDetailed(guard: guard, policy: policy).allowed;
   }
 
+  /// Evaluates [policy] against [guard] and returns the full decision.
   static AccessDecision evaluatePolicyDetailed({
     required Guard guard,
     required AccessPolicy policy,
+    String? source,
   }) {
     return evaluateDetailed(
       guard: guard,
       requiredRoles: policy.requiredRoles,
       requiredPermissions: policy.requiredPermissions,
-      condition: policy.condition == null ? null : () => policy.condition!(guard),
+      condition:
+          policy.condition == null ? null : () => policy.condition!(guard),
       policyName: policy.name,
+      roleMatch: policy.roleMatch,
+      source: source,
     );
   }
 
   /// Check if user has all of the given roles.
   static bool hasAllRoles(Guard guard, List<String> roles) {
-    if (GuardConfig.developerOverrideEnabled) return true;
+    if (GuardConfig.isOverrideActive) return true;
     return RoleGuard.hasAllRoles(guard.currentRoles, roles);
   }
 
   /// Check if user has any of the given roles.
   static bool hasAnyRole(Guard guard, List<String> roles) {
-    if (GuardConfig.developerOverrideEnabled) return true;
+    if (GuardConfig.isOverrideActive) return true;
     return RoleGuard.hasAnyRole(guard.currentRoles, roles);
   }
 
   /// Check if user has all of the given permissions.
   static bool hasAllPermissions(Guard guard, List<String> permissions) {
-    if (GuardConfig.developerOverrideEnabled) return true;
-    return RoleGuard.hasAllRoles(guard.currentPermissions, permissions);
+    if (GuardConfig.isOverrideActive) return true;
+    final granted = guard.currentPermissions.toSet();
+    return permissions
+        .every((p) => GuardConfig.matcher.matchesPermission(granted, p));
   }
 
   /// Check if user has any of the given permissions.
   static bool hasAnyPermission(Guard guard, List<String> permissions) {
-    if (GuardConfig.developerOverrideEnabled) return true;
-    return RoleGuard.hasAnyRole(guard.currentPermissions, permissions);
+    if (GuardConfig.isOverrideActive) return true;
+    final granted = guard.currentPermissions.toSet();
+    return permissions
+        .any((p) => GuardConfig.matcher.matchesPermission(granted, p));
   }
 
   /// Returns true if the current time is within the given [start] and [end] window.
-  static bool isInTimeRange(DateTime start, DateTime end, {DateTime? now}) {
+  ///
+  /// The window is `(start, end)`: both ends are exclusive unless
+  /// [inclusiveStart] is true, which makes it `[start, end)`.
+  static bool isInTimeRange(
+    DateTime start,
+    DateTime end, {
+    DateTime? now,
+    bool inclusiveStart = false,
+  }) {
     final current = now ?? DateTime.now();
-    return current.isAfter(start) && current.isBefore(end);
+    final afterStart =
+        inclusiveStart ? !current.isBefore(start) : current.isAfter(start);
+    return afterStart && current.isBefore(end);
   }
 
+  /// Emits whether now is inside `(start, end)` immediately and then every
+  /// [interval].
   static Stream<bool> timeWindowStream(
     DateTime start,
     DateTime end,
@@ -179,16 +233,19 @@ class GuardUtils {
     }
   }
 
+  /// Time remaining until [end], or [Duration.zero] if it has passed.
   static Duration timeLeft(DateTime end, {DateTime? now}) {
     final current = now ?? DateTime.now();
     return current.isBefore(end) ? end.difference(current) : Duration.zero;
   }
 
+  /// Time remaining until [start], or [Duration.zero] if it has passed.
   static Duration timeUntilStart(DateTime start, {DateTime? now}) {
     final current = now ?? DateTime.now();
     return current.isBefore(start) ? start.difference(current) : Duration.zero;
   }
 
+  /// Emits the current time immediately and then every [interval].
   static Stream<DateTime> periodicTimeStream({
     Duration interval = const Duration(seconds: 1),
   }) async* {
@@ -199,33 +256,48 @@ class GuardUtils {
   }
 
   /// Checks if [now] matches cron [schedule] with optional UTC matching.
+  ///
+  /// See [ScheduleParser.matches] for [standardSemantics].
   static bool isInSchedule(
     String schedule, {
     DateTime? now,
     bool useUtc = false,
+    bool standardSemantics = false,
   }) {
     try {
       final current = now ?? (useUtc ? DateTime.now().toUtc() : DateTime.now());
-      return ScheduleParser.matches(schedule, current);
+      return ScheduleParser.matches(
+        schedule,
+        current,
+        standardSemantics: standardSemantics,
+      );
     } catch (_) {
       return false;
     }
   }
 
+  /// Emits whether now matches [schedule] immediately and then every
+  /// [interval].
   static Stream<bool> scheduleStream(
     String schedule,
     Duration interval, {
     bool useUtc = false,
+    bool standardSemantics = false,
   }) async* {
-    yield isInSchedule(schedule, useUtc: useUtc);
+    yield isInSchedule(schedule,
+        useUtc: useUtc, standardSemantics: standardSemantics);
     await for (final _ in Stream.periodic(interval)) {
-      yield isInSchedule(schedule, useUtc: useUtc);
+      yield isInSchedule(schedule,
+          useUtc: useUtc, standardSemantics: standardSemantics);
     }
   }
 
+  /// Returns true if [cron] is a valid cron expression.
   static bool isValidCron(String cron) => ScheduleParser.validate(cron).isValid;
 
-  static String? cronValidationError(String cron) => ScheduleParser.validate(cron).error;
+  /// Returns why [cron] is invalid, or null if it is valid.
+  static String? cronValidationError(String cron) =>
+      ScheduleParser.validate(cron).error;
 
   /// Returns the set of active [DeviceType]s for the given [context].
   ///
@@ -314,9 +386,10 @@ class GuardUtils {
     DeviceBreakpoints? breakpoints,
     DeviceType? currentDevice,
     Set<DeviceType>? currentDevices,
-    bool Function(Set<DeviceType> currentTypes, List<DeviceType> allowedTypes)? deviceEvaluator,
+    bool Function(Set<DeviceType> currentTypes, List<DeviceType> allowedTypes)?
+        deviceEvaluator,
   }) {
-    if (GuardConfig.developerOverrideEnabled) return true;
+    if (GuardConfig.isOverrideActive) return true;
     if (allowedDevices.isEmpty) return false;
 
     final Set<DeviceType> activeTypes;
@@ -347,10 +420,11 @@ class GuardUtils {
     DeviceBreakpoints? breakpoints,
     DeviceType? currentDevice,
     Set<DeviceType>? currentDevices,
-    bool Function(Set<DeviceType> currentTypes, List<DeviceType> allowedTypes)? deviceEvaluator,
+    bool Function(Set<DeviceType> currentTypes, List<DeviceType> allowedTypes)?
+        deviceEvaluator,
   }) {
-    if (GuardConfig.developerOverrideEnabled) {
-      final decision = AccessDecision.allow();
+    if (GuardConfig.isOverrideActive) {
+      final decision = AccessDecision.allow(source: 'DeviceTypeGuard');
       GuardDiagnostics.logDecision('DeviceTypeGuard', decision);
       return decision;
     }
@@ -365,10 +439,11 @@ class GuardUtils {
     );
 
     final decision = allowed
-        ? AccessDecision.allow()
+        ? AccessDecision.allow(source: 'DeviceTypeGuard')
         : AccessDecision.deny(
             failedCondition: true,
             reasonCode: 'device_type_guard_denied',
+            source: 'DeviceTypeGuard',
           );
 
     GuardDiagnostics.logDecision('DeviceTypeGuard', decision);
@@ -380,11 +455,9 @@ class GuardUtils {
     required DeviceType currentDevice,
     required List<dynamic> allowedDevices,
   }) {
-    if (GuardConfig.developerOverrideEnabled) return true;
-    final allowedTypes = allowedDevices
-        .map(DeviceType.from)
-        .whereType<DeviceType>()
-        .toSet();
+    if (GuardConfig.isOverrideActive) return true;
+    final allowedTypes =
+        allowedDevices.map(DeviceType.from).whereType<DeviceType>().toSet();
     return allowedTypes.contains(currentDevice);
   }
 }

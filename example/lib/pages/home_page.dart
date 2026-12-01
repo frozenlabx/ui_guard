@@ -1,3 +1,4 @@
+import 'package:example/pages/access_ux_page.dart';
 import 'package:example/pages/async_guard_page.dart';
 import 'package:example/pages/device_type_guard_page.dart';
 import 'package:example/pages/shedule_guard_page.dart';
@@ -257,6 +258,18 @@ class _RoleHomePageState extends State<RoleHomePage> {
                     MaterialPageRoute(
                       builder: (_) => const AsyncGuardPage(),
                     ),
+                  );
+                },
+              ),
+              const SizedBox(height: 10),
+              _NavigationCard(
+                title: 'Access UX Page (1.3.0)',
+                subtitle: 'GuardedAction, lock/blur denials, GuardScope, Inspector.',
+                icon: Icons.shield_outlined,
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AccessUxPage()),
                   );
                 },
               ),

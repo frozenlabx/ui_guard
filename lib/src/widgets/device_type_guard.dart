@@ -1,8 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 
 import '../core/access_decision.dart';
 import '../core/device_type.dart';
 import '../core/guard_utils.dart';
+import 'guard_shell.dart';
 
 /// A widget that conditionally renders UI based on the device type the app is running on.
 ///
@@ -31,6 +33,9 @@ import '../core/guard_utils.dart';
 /// ### Parameters:
 /// - [allowedDevices]: The list of allowed device types. Can be [DeviceType] enum values
 ///   or strings (e.g. `'mobile'`, `'tablet'`, `'desktop'`, `'web'`, `'android'`, `'ios'`, etc.).
+///   Unrecognized strings are ignored (a warning is printed in debug builds).
+///   Note that the alias `'mac'` means [DeviceType.desktop]; use `'macos'` for
+///   the macOS platform. Prefer [DeviceTypeGuard.types] for type safety.
 /// - [builder]: A builder function to render if the device type matches.
 /// - [child]: An optional widget to show if the device type matches (alternative to [builder]).
 /// - [fallbackBuilder]: An optional builder to render if the device type does not match.
@@ -79,6 +84,10 @@ class DeviceTypeGuard extends StatelessWidget {
   /// If provided, rebuilds whenever this listenable updates.
   final Listenable? rebuildListenable;
 
+  /// Called after the first build and whenever the decision changes.
+  final void Function(AccessDecision decision)? onDecisionChanged;
+
+  /// Creates a device guard from [DeviceType] values or strings.
   const DeviceTypeGuard({
     super.key,
     required this.allowedDevices,
@@ -92,13 +101,57 @@ class DeviceTypeGuard extends StatelessWidget {
     this.deviceEvaluator,
     this.onDecision,
     this.rebuildListenable,
+    this.onDecisionChanged,
   }) : assert(
           builder != null || child != null,
           'Either builder or child must be provided to DeviceTypeGuard.',
         );
 
+  /// Creates a device guard from type-safe [DeviceType] values.
+  ///
+  /// ```dart
+  /// DeviceTypeGuard.types(
+  ///   allowedTypes: const [DeviceType.desktop, DeviceType.web],
+  ///   builder: (_) => const DesktopView(),
+  /// );
+  /// ```
+  const DeviceTypeGuard.types({
+    super.key,
+    required List<DeviceType> allowedTypes,
+    this.builder,
+    this.child,
+    this.fallbackBuilder,
+    this.fallback,
+    this.breakpoints,
+    this.currentDevice,
+    this.currentDevices,
+    this.deviceEvaluator,
+    this.onDecision,
+    this.rebuildListenable,
+    this.onDecisionChanged,
+  })  : allowedDevices = allowedTypes,
+        assert(
+          builder != null || child != null,
+          'Either builder or child must be provided to DeviceTypeGuard.',
+        );
+
+  static final Set<Object> _warnedUnknown = <Object>{};
+
+  void _warnAboutUnknownDevices() {
+    for (final device in allowedDevices) {
+      if (DeviceType.from(device) == null && _warnedUnknown.add(device)) {
+        debugPrint(
+          '[ui_guard] DeviceTypeGuard: unrecognized device type "$device" '
+          'is ignored. Use a DeviceType value or one of: '
+          '${DeviceType.values.map((t) => t.name).join(', ')}.',
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (kDebugMode) _warnAboutUnknownDevices();
     Widget buildGuard() {
       final decision = GuardUtils.isDeviceAllowedDetailed(
         context: context,
@@ -111,24 +164,22 @@ class DeviceTypeGuard extends StatelessWidget {
 
       onDecision?.call(decision);
 
-      if (decision.allowed) {
-        if (builder != null) return builder!(context);
-        if (child != null) return child!;
-        return const SizedBox.shrink();
-      }
-
-      if (fallbackBuilder != null) return fallbackBuilder!(context);
-      if (fallback != null) return fallback!;
-      return const SizedBox.shrink();
+      return GuardShell.render(
+        context: context,
+        decision: decision,
+        label: 'DeviceTypeGuard',
+        content: () {
+          if (builder != null) return builder!(context);
+          if (child != null) return child!;
+          return const SizedBox.shrink();
+        },
+        fallback: fallbackBuilder != null
+            ? () => fallbackBuilder!(context)
+            : (fallback != null ? () => fallback! : null),
+        onDecisionChanged: onDecisionChanged,
+      );
     }
 
-    if (rebuildListenable == null) {
-      return buildGuard();
-    }
-
-    return ListenableBuilder(
-      listenable: rebuildListenable!,
-      builder: (context, _) => buildGuard(),
-    );
+    return GuardShell.listen(rebuildListenable, buildGuard);
   }
 }

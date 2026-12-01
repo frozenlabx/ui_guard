@@ -7,6 +7,9 @@ class GuardNotifier extends ChangeNotifier implements Guard {
   List<String> _currentRoles = [];
   List<String> _currentPermissions = [];
 
+  /// Creates a notifier with no roles or permissions.
+  GuardNotifier();
+
   @override
   List<String> get currentRoles => List.unmodifiable(_currentRoles);
 

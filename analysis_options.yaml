@@ -9,5 +9,10 @@ analyzer:
     - linux/**
 include: package:flutter_lints/flutter.yaml
 
+linter:
+  rules:
+    # Every public API member needs dartdoc (also improves the pub.dev score).
+    public_member_api_docs: true
+
 # Additional information about this file can be found at
 # https://dart.dev/guides/language/analysis-options

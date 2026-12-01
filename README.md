@@ -74,6 +74,10 @@ For example:
 * 📱 Responsive and device-based UI control with `DeviceTypeGuard`
 * ⚡ Asynchronous role loading with `AsyncGuard` (APIs, Secure Storage, Firebase/Auth)
 * 🔔 Access decision callbacks for logging and debugging
+* 🌳 App-wide guard with `GuardScope` — no more passing `guard:` everywhere *(1.3.0)*
+* 🔒 Explained denials: disable, lock, or blur denied UI with `GuardedAction` / `DenyBehavior` *(1.3.0)*
+* 🛡️ `GuardInspector` debug overlay with live "view as" role switching *(1.3.0)*
+* 🧬 Opt-in role hierarchy and permission wildcards (`posts:*`) *(1.3.0)*
 
 ---
 
@@ -83,7 +87,7 @@ Add `ui_guard` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  ui_guard: ^1.2.0
+  ui_guard: ^1.3.0
 ```
 
 Then run:
@@ -150,6 +154,9 @@ can automatically rebuild.
 | Enable content using a cron schedule            | `ScheduleGuard`                |
 | Show/hide UI based on device type / screen size | `DeviceTypeGuard`              |
 | Load roles asynchronously from API / storage    | `AsyncGuard`                   |
+| Show a disabled/locked control with a reason    | `GuardedAction`                |
+| Provide one guard to the whole app              | `GuardScope`                   |
+| See and debug every guard on screen             | `GuardInspector`               |
 
 ---
 
@@ -444,6 +451,15 @@ Before production, make sure it is disabled:
 GuardConfig.developerOverrideEnabled = false;
 ```
 
+For an extra safety net, make release builds ignore the override entirely
+(this will become the default in 2.0.0):
+
+```dart
+GuardConfig.ignoreOverrideInRelease = true;
+```
+
+While the override is on, a one-time warning is printed in debug builds.
+
 ---
 
 # ⏱️ Time-Based Access
@@ -711,6 +727,167 @@ final hasAccess = await GuardUtils.evaluateAsync(
 
 ---
 
+# 🆕 New in 1.3.0
+
+Everything below is **opt-in**. Existing code keeps working unchanged.
+
+## 🌳 `GuardScope` — provide the guard once
+
+```dart
+final guard = GuardNotifier()..setUserRoles(['editor']);
+
+GuardScope(
+  guard: guard,
+  child: MaterialApp(home: const HomePage()),
+);
+
+// Anywhere below — no `guard:` and no `rebuildListenable:` needed.
+// Rebuilds automatically when `guard` changes.
+AccessGuard(
+  requiredRoles: const ['admin'],
+  builder: (_) => const AdminPanel(),
+);
+```
+
+Passing `guard:` explicitly still works and takes precedence over the scope.
+
+## 🔒 `GuardedAction` and `DenyBehavior` — explain, don't just hide
+
+Hiding a feature leaves users wondering where it went. Show it disabled,
+locked, or blurred instead, and turn a denied tap into an upgrade or
+access-request flow:
+
+```dart
+GuardedAction(
+  policy: const AccessPolicy(name: 'export', requiredRoles: ['pro']),
+  deniedMessage: (_) => 'Export is a Pro feature',
+  onDenied: (decision) => showUpgradeSheet(context, decision),
+  child: ElevatedButton(onPressed: exportCsv, child: const Text('Export')),
+);
+```
+
+Every role/permission guard accepts `denyBehavior`:
+
+| `DenyBehavior` | Denied UI shows                                     |
+| -------------- | --------------------------------------------------- |
+| `fallback`     | The fallback (or nothing) — the default, as before  |
+| `disable`      | The content dimmed and non-interactive              |
+| `lock`         | Like `disable`, with a lock icon                    |
+| `blur`         | The content blurred with a lock icon (teasers)      |
+
+```dart
+AccessGuard(
+  requiredRoles: const ['pro'],
+  denyBehavior: DenyBehavior.blur,
+  onDenied: (decision) => showUpgradeSheet(context, decision),
+  builder: (_) => const RevenueForecastCard(),
+);
+```
+
+Set a global message for tooltips and screen readers:
+
+```dart
+GuardConfig.denialMessageBuilder = (decision) => decision.explanation;
+// e.g. "Requires role: pro · Requires permission: billing:write"
+```
+
+## 🛡️ `GuardInspector` — see every guard, switch roles live
+
+A debug-only overlay (a no-op in release builds). A shield button opens a
+panel where you can:
+
+* **Highlight guards**: green outline = allowed, red = denied. Tap a label to
+  see the `AccessDecision`.
+* **View as**: toggle roles and permissions on your guard and watch the UI
+  update. **Reset** restores the originals.
+* Toggle the **developer override**.
+
+```dart
+MaterialApp(
+  builder: (context, child) => GuardInspector(
+    guard: guard,
+    roles: const ['guest', 'editor', 'admin'],
+    permissions: const ['edit_team', 'billing:write'],
+    child: child!,
+  ),
+  home: const HomePage(),
+);
+```
+
+## 🧮 `RoleMatch` — any vs. all
+
+`AccessGuard`/`RoleBasedView` need **any** listed role, while
+`CombinedGuard`/`PolicyGuard`/`AccessPolicy` need **all**. These defaults are
+unchanged, and you can now choose:
+
+```dart
+AccessGuard(
+  requiredRoles: const ['editor', 'reviewer'],
+  roleMatch: RoleMatch.all,
+  builder: (_) => const PublishButton(),
+);
+```
+
+## 🧬 Role hierarchy and permission wildcards
+
+```dart
+GuardConfig.matcher = HierarchicalGuardMatcher(
+  roleHierarchy: {
+    'admin': ['editor'],
+    'editor': ['viewer'],
+  },
+);
+// 'admin' now satisfies 'editor' and 'viewer'.
+// 'posts:*' satisfies 'posts:edit'; '*' satisfies every permission.
+```
+
+The default matcher (`GuardMatcher.exact`) keeps plain string equality.
+
+## ⚡ Async permissions, `loaderKey`, and refresh
+
+```dart
+final controller = AsyncGuardController();
+
+AsyncGuard.withGuard(
+  roleLoader: () => api.fetchRoles(userId),
+  permissionLoader: () => api.fetchPermissions(userId),
+  loaderKey: userId, // reload only when the user changes
+  controller: controller, // controller.refresh() reloads on demand
+  builder: (context, guard) => CombinedGuard(
+    guard: guard,
+    requiredPermissions: const ['billing:write'],
+    builder: (_) => const BillingPage(),
+  ),
+);
+```
+
+> 💡 Without `loaderKey`, an inline `roleLoader: () => ...` is a new function on
+> every parent rebuild, so `AsyncGuard` reloads each time (1.2.0 behavior).
+
+## 🔔 `onDecisionChanged`
+
+`onDecision` runs on every build. `onDecisionChanged` runs after the first
+build and then only when the decision changes, which makes it a good fit for
+analytics:
+
+```dart
+AccessGuard(
+  requiredRoles: const ['pro'],
+  onDecisionChanged: (d) => analytics.log('paywall_seen', {'allowed': d.allowed}),
+  builder: (_) => const ProDashboard(),
+);
+```
+
+## 🕒 Cron fixes and options
+
+* Day-of-week `7` now means Sunday (as in standard cron), so `1-7` includes Sunday.
+* `ScheduleGuard(standardCronSemantics: true)` uses Unix-style OR when both
+  day-of-month and day-of-week are restricted (`0 9 1 * MON` = the 1st **or**
+  Mondays).
+* `invalidScheduleBuilder` replaces the default red error text.
+
+---
+
 # 📱 Example App
 
 A complete working example is available in:
@@ -736,6 +913,7 @@ The example application demonstrates:
 * `DeviceTypeGuard`
 * `AsyncGuard`
 * Developer override behavior
+* `GuardScope`, `GuardedAction`, `DenyBehavior`, and `GuardInspector` (Access UX page)
 
 You can explore the example project to understand how the different guards can work together in a real Flutter application.
 
@@ -781,6 +959,9 @@ It includes the primary APIs required to use the package.
 * `GuardConfig`
 * `RoleGuard`
 * `GuardUtils`
+* `GuardScope`
+* `GuardMatcher`, `HierarchicalGuardMatcher`
+* `RoleMatch`, `DenyBehavior`
 
 ### Policies & Diagnostics
 
@@ -796,6 +977,10 @@ It includes the primary APIs required to use the package.
 * `TimedAccessGuard`
 * `ScheduleGuard`
 * `GuardListenableBuilder`
+* `DeviceTypeGuard`
+* `AsyncGuard`, `AsyncGuardController`
+* `GuardedAction`
+* `GuardInspector`
 
 ---
 
