@@ -71,10 +71,13 @@ jobs:
           channel: stable
 
       # flutter_lints ^6 needs a newer Dart than Flutter 3.10 ships; lints are
-      # a dev-only concern, so drop them for this job.
-      - name: Drop dev-only lints
+      # a dev-only concern, so drop them for this job. The example app also
+      # targets a newer SDK and is not part of the package's SDK floor, so it
+      # is removed too (pub get would otherwise resolve it as well).
+      - name: Drop dev-only lints and example app
         run: |
           sed -i '/flutter_lints/d' pubspec.yaml analysis_options.yaml
+          rm -rf example
 
       - name: Install dependencies
         run: flutter pub get
